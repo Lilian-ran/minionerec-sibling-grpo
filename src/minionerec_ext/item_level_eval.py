@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import math
@@ -78,9 +79,13 @@ def evaluate_predictions(
     target_rows: list[dict[str, str]],
     item_to_sid: dict[str, str],
     popularity: Counter[str],
+    *,
+    require_alignment: bool = False,
 ) -> dict:
     if len(predictions) != len(target_rows):
         raise ValueError("prediction and target row counts differ")
+    if not target_rows:
+        raise ValueError("no target rows to evaluate")
 
     sid_to_items: dict[str, list[str]] = defaultdict(list)
     for item_id, sid in item_to_sid.items():
@@ -91,11 +96,20 @@ def evaluate_predictions(
     ambiguous_targets = 0
     invalid_predictions = 0
     total_predictions = 0
+    aligned_rows = 0
 
-    for prediction, row in zip(predictions, target_rows):
+    for row_number, (prediction, row) in enumerate(zip(predictions, target_rows), 1):
         target_item = str(row["item_id"])
         target_sid = item_to_sid[target_item]
-        predicted_sids = [normalize_sid(value) for value in prediction.get("predict", [])]
+        if "item_sid" in row and normalize_sid(row["item_sid"]) != target_sid:
+            raise ValueError(f"row {row_number}: target CSV item_sid differs from the catalog")
+        if check_row_alignment(prediction, row, target_sid, row_number):
+            aligned_rows += 1
+        elif require_alignment:
+            raise ValueError(f"row {row_number}: cannot verify prediction and target alignment")
+        if not isinstance(prediction.get("predict"), list):
+            raise ValueError(f"row {row_number}: expected a predict list")
+        predicted_sids = [normalize_sid(value) for value in prediction["predict"]]
         sid_ranks.append(rank_of(target_sid, predicted_sids))
         expanded = expand_candidates(predicted_sids, sid_to_items, popularity)
         item_ranks.append(rank_of(target_item, expanded))
@@ -105,6 +119,7 @@ def evaluate_predictions(
 
     return {
         "samples": len(target_rows),
+        "alignment_checked_rows": aligned_rows,
         "ambiguous_target_samples": ambiguous_targets,
         "sid_level": topk_metrics(sid_ranks),
         "item_level": topk_metrics(item_ranks),
@@ -112,6 +127,35 @@ def evaluate_predictions(
             invalid_predictions / total_predictions if total_predictions else 0.0
         ),
     }
+
+
+def check_row_alignment(
+    prediction: dict, row: dict[str, str], target_sid: str, row_number: int
+) -> bool:
+    """Check identifiers when available and the prompt/answer emitted by upstream."""
+    shared_ids = prediction.keys() & row.keys() & {"user_id", "item_id"}
+    for key in shared_ids:
+        if str(prediction[key]) != str(row[key]):
+            raise ValueError(f"row {row_number}: prediction {key} differs from target")
+    has_answer = "output" in prediction
+    if has_answer and normalize_sid(prediction["output"]) != target_sid:
+        raise ValueError(f"row {row_number}: prediction output differs from target SID")
+
+    prompt_prefix = (
+        "Can you predict the next possible item the user may expect, "
+        "given the following chronological interaction history: "
+    )
+    prompt = prediction.get("input")
+    has_history = (
+        isinstance(prompt, str)
+        and prompt.startswith(prompt_prefix)
+        and "history_item_sid" in row
+    )
+    if has_history:
+        history = ast.literal_eval(row["history_item_sid"])
+        if prompt[len(prompt_prefix):].strip() != ", ".join(history):
+            raise ValueError(f"row {row_number}: prediction history differs from target")
+    return (has_history and has_answer) or shared_ids == {"user_id", "item_id"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -123,6 +167,11 @@ def parse_args() -> argparse.Namespace:
         "--prediction", action="append", required=True, help="label=/path/to/file.json"
     )
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--require-alignment",
+        action="store_true",
+        help="Require an upstream prompt/answer or matching user and item IDs for every row.",
+    )
     return parser.parse_args()
 
 
@@ -145,7 +194,7 @@ def main() -> None:
         label, path = spec.split("=", 1)
         predictions = json.loads(Path(path).read_text(encoding="utf-8"))
         results[label] = evaluate_predictions(
-            predictions, targets, item_to_sid, popularity
+            predictions, targets, item_to_sid, popularity, require_alignment=args.require_alignment
         )
 
     output_path = args.output_dir / "item_level_metrics.json"

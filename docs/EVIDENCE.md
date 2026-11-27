@@ -1,14 +1,23 @@
-# Resume claim to evidence map
+# 实验数字如何核实
 
-| Resume claim | Public evidence |
+| 问题 | 数据与实现 |
 |---|---|
-| 3,686 items; 31 collision items; 5.25% affected validation targets | `results/sid_audit.json`, `scripts/audit_semantic_ids.py` |
-| 10k is best among tested 5k/10k/20k scales | `results/budget_sweep.csv`, `configs/experiments.json` |
-| SFT item HR/NDCG 0.1410/0.1005 -> GRPO-10k 0.1461/0.1036 | `results/budget_sweep.csv` |
-| Three seeds all improve with Sibling-GRPO | `results/sibling_grpo_multiseed.csv` |
-| Mean relative gains +0.82% HR and +0.31% NDCG | computed from the mean row in `results/sibling_grpo_multiseed.csv` |
-| Strict item-level evaluation | `src/minionerec_ext/item_level_eval.py` and its unit tests |
-| Tree-local credit assignment | `src/minionerec_ext/sibling_grpo.py` and its unit tests |
+| 有多少商品共用编码 | 完整目录中的 31/3,686 个商品、验证集中的 238/4,532 个目标。见[统计汇总](../results/sid_audit.json)和[审计脚本](../scripts/audit_semantic_ids.py)。 |
+| 同一模型猜对编码和猜对商品差多少 | 10k GRPO 的同一份验证预测，SID 级和商品级 NDCG@10 分别为 0.110787 和 0.103635。[评估器](../src/minionerec_ext/item_level_eval.py)核对候选与真实样本的对应关系，以训练集商品频次决定同码商品顺序。 |
+| SASRec 在同一验证集表现如何 | [SASRec 验证结果](../results/sasrec_validation.json)包含选模指标、最佳轮次，以及该轮的商品级 HR@10 和 NDCG@10。 |
+| 训练规模如何影响结果 | [历史规模对照](../results/budget_sweep.csv)记录同一 SFT 起点下的 5k、10k、20k 结果，训练参数见[配置](../configs/experiments.json)。 |
+| 兄弟分支优势带来多大差别 | [历史逐种子结果](../results/sibling_grpo_multiseed.csv)列出三组配对实验。按两种方法各自的均值相除再减一，商品级 HR@10 和 NDCG@10 的相对差异为 +0.82% 和 +0.31%。[权重消融](../results/sibling_alpha_ablation.csv)列出实际跑过的组合。 |
 
-All headline metrics in this repository are validation metrics. The repository does not present them as final held-out test results.
+## 历史 GRPO 奖励的限制
 
+旧训练器按历史序列查奖励答案。一个历史可以有多个合理的下一商品，后写入的记录会覆盖先前答案。验证集也会写入这张表。用固定上游版本的数据运行[奖励目标审计](../scripts/audit_reward_targets.py)，可以复核以下数字。
+
+| SID 历史任务，抽样前 | 数量 |
+|---|---:|
+| 训练和验证共有的历史键 | 294 |
+| 两边最后记录的目标 SID 不同的共有键 | 256 |
+| 以上 256 个键在全部训练数据中出现的行数 | 1,570 |
+| 加入验证表前，以查找结果作答案会与样本自身目标不同的训练行数 | 4,836 |
+| 加入验证表后，以查找结果作答案会与样本自身目标不同的训练行数 | 5,117 |
+
+1,570 指加入验证表后查到的目标发生变化的训练行，基于抽样前全部 36,259 条 SID 历史任务记录。实际 2k/10k 预算从三类任务合并后抽取，不能据此推出这些运行的受影响比例或指标差值。历史预测可以重新计分。要测量修正奖励后的训练收益，需要用逐行答案分别重训对照组与实验组。上面引用的推荐指标均为验证集结果。

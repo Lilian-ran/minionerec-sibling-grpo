@@ -1,0 +1,289 @@
+diff --git a/rl.py b/rl.py
+--- a/rl.py
++++ b/rl.py
+@@ -5,15 +5,14 @@
+ import torch
+ from data import D3Dataset, SidDataset, RLTitle2SidDataset, RLSeqTitle2SidDataset, RLSid2TitleDataset, RLSidhis2TitleDataset
+ from torch.utils.data import ConcatDataset
+-from transformers import AutoModelForCausalLM, AutoTokenizer
++from transformers import AutoTokenizer
+ import os
+ from minionerec_trainer import ReReTrainer
+-from sasrec import SASRec
++from minionerec_ext.reward_targets import exact_match_rewards, rank_position_rewards
+ from fire import Fire
+ import pickle
+ import math
+ import json
+-from sklearn.metrics import ndcg_score
+ 
+ os.environ['WANDB_MODE'] = 'disabled'
+ 
+@@ -66,6 +65,14 @@
+     item_meta_path: str = "",
+     dapo: bool = False,
+     gspo: bool = False,
++    max_train_samples: int = -1,
++    max_eval_samples: int = -1,
++    sibling_grpo: bool = False,
++    sibling_alpha: float = 0.5,
++    legacy_reward_lookup: bool = False,
++    report_to: str = "wandb",
++    eval_strategy: str = "steps",
++    save_strategy: str = "steps",
+ ):
+     torch.backends.cuda.enable_flash_sdp(False)  
+     torch.backends.cuda.enable_mem_efficient_sdp(False)
+@@ -109,6 +116,10 @@
+         train_dataset = train_dataset.select(range(int(0.2 * len(train_dataset)), len(train_dataset)))
+     eval_dataset = Dataset.from_dict({k : [elm[k] for elm in eval_data] for k in eval_data[0].keys()})
+     eval_dataset = eval_dataset.shuffle(seed=seed)
++    if max_train_samples > 0:
++        train_dataset = train_dataset.select(range(min(max_train_samples, len(train_dataset))))
++    if max_eval_samples > 0:
++        eval_dataset = eval_dataset.select(range(min(max_eval_samples, len(eval_dataset))))
+     
+ 
+     # prompt2history = {**train_data.prompt2history, **eval_data.prompt2history}
+@@ -121,20 +132,20 @@
+     for dataset in train_datasets:
+         if hasattr(dataset, 'prompt2history'):
+             prompt2history.update(dataset.prompt2history)
+-        if hasattr(dataset, 'history2target'):
++        if legacy_reward_lookup and hasattr(dataset, 'history2target'):
+             history2target.update(dataset.history2target)
+     
+     # Add eval_data mappings
+     if hasattr(eval_data, 'prompt2history'):
+         prompt2history.update(eval_data.prompt2history)
+-    if hasattr(eval_data, 'history2target'):
++    if legacy_reward_lookup and hasattr(eval_data, 'history2target'):
+         history2target.update(eval_data.history2target)
+ 
+     print("train_dataset: ", train_dataset)
+     print("eval_dataset: ", eval_dataset)
+ 
+-    llm_model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.bfloat16, device_map="auto")
+-    device = llm_model.device
++    # The trainer loads the policy and reference model. No third LM is needed.
++    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+     tokenizer = AutoTokenizer.from_pretrained(model_path)
+     
+     len_seq = 10
+@@ -142,6 +153,8 @@
+     print(f"item_num: {item_num}")
+ 
+     if reward_type == "sasrec":
++        from sasrec import SASRec
++
+         model = SASRec(32, item_num, len_seq, 0.3, device)
+         model.to(device)
+         model.load_state_dict(torch.load(cf_path))
+@@ -149,7 +162,7 @@
+     if reward_type == "semantic":
+         with open(ada_path, "rb") as f:
+             item_ada_embd = pickle.load(f)
+-        item_ada_embd = torch.tensor(item_ada_embd).to(llm_model.device)
++        item_ada_embd = torch.tensor(item_ada_embd).to(device)
+ 
+     print("Load item_ada_embd successfully.")
+ 
+@@ -157,48 +170,13 @@
+     ndcg_rewards = [-elm/sum(ndcg_rewards) for elm in ndcg_rewards]
+ 
+ 
+-    def ndcg_rule_reward(prompts, completions):
+-        history = [prompt2history[prompt] for prompt in prompts]
+-        targets = [history2target[elm] for elm in history]
+-        repeat = num_generations
+-        rewards = []
+-        flag = False
+-        lis = []
+-
+-        for i, completion in enumerate(completions):
+-
+-            if completion.strip("\n\"") == targets[i].strip("\n\""):
+-                flag = True
+-                lis.append(0.0)
+-            else:
+-                lis.append(ndcg_rewards[i%num_generations])
+-            
+-            if (i+1)%num_generations == 0:
+-                if flag:
+-                    rewards.extend(lis)
+-                else:
+-                    rewards.extend([0.0] * repeat)
+-                flag = False
+-                lis = []
+-        
+-        return rewards
+-
+-    def rule_reward(prompts, completions):
+-        history = [prompt2history[prompt] for prompt in prompts]
+-        targets = [history2target[elm] for elm in history]
+-        rewards = []
+-
+-        for i, completion in enumerate(completions):
+-
+-            if completion.strip("\n\" ") == targets[i].strip("\n\" "):
+-                rewards.append(1.0)
+-            else:
+-                rewards.append(0.0)
+-        return rewards
+-
+-    def semantic_reward(prompts, completions):
+-        history = [prompt2history[prompt] for prompt in prompts]
+-        targets = [history2target[elm] for elm in history]
++    def ndcg_rule_reward(prompts, completions, targets):
++        return rank_position_rewards(completions, targets, ndcg_rewards)
++
++    def rule_reward(prompts, completions, targets):
++        return exact_match_rewards(completions, targets)
++
++    def semantic_reward(prompts, completions, targets):
+         target_ids = [item2id[elm.strip("\"\n")] for elm in targets]
+         completions = [elm.strip("\"\n") for elm in completions]
+         for i, completion in enumerate(completions):
+@@ -212,7 +190,7 @@
+         print(rewards)
+         return rewards
+ 
+-    def cf_reward(prompts, completions):
++    def cf_reward(prompts, completions, targets):
+         history = [prompt2history[prompt] for prompt in prompts]
+         history_list = [elm.split("::") for elm in history]
+         pred_ids = []
+@@ -263,7 +241,7 @@
+     training_args = GRPOConfig(output_dir=output_dir,
+                                 save_steps=0.1,
+                                 save_total_limit=20,
+-                                eval_strategy="steps",
++                                eval_strategy=eval_strategy,
+                                 max_completion_length=128,
+                                 num_generations=num_generations,
+                                 temperature=temperature,
+@@ -281,8 +259,8 @@
+                                 bf16=True,
+                                 optim="paged_adamw_32bit",
+                                 lr_scheduler_type="cosine", 
+-                                save_strategy="steps",
+-                                report_to="wandb",
++                                save_strategy=save_strategy,
++                                report_to=report_to,
+                                 run_name=wandb_run_name,
+                             )
+     trainer = ReReTrainer(
+@@ -290,6 +268,9 @@
+         base_model=model_path,
+         dapo=dapo,
+         gspo=gspo,
++        reward_target_source="legacy" if legacy_reward_lookup else "row",
++        sibling_grpo=sibling_grpo,
++        sibling_alpha=sibling_alpha,
+         add_gt=add_gt,
+         dynamic_sampling=dynamic_sampling,
+         beam_search=beam_search,
+@@ -306,7 +287,8 @@
+ 
+     trainer.train()
+ 
+-    trainer.save_model(output_dir)
++    if save_strategy != "no":
++        trainer.save_model(output_dir)
+ 
+     output_dir = os.path.join(output_dir, "final_checkpoint")
+     trainer.model.save_pretrained(output_dir)
+diff --git a/minionerec_trainer.py b/minionerec_trainer.py
+--- a/minionerec_trainer.py
++++ b/minionerec_trainer.py
+@@ -240,7 +240,12 @@
+         callbacks: Optional[list[TrainerCallback]] = None,
+         optimizers: tuple[Optional[torch.optim.Optimizer], Optional[torch.optim.lr_scheduler.LambdaLR]] = (None, None),
+         peft_config: Optional["PeftConfig"] = None,
++        reward_target_source: Optional[str] = None,
++        sibling_grpo: bool = False,
++        sibling_alpha: float = 0.5,
+     ):
++        # Direct upstream callers keep their existing custom reward signatures.
++        self.reward_target_source = reward_target_source
+         # Args
+         if args is None:
+             model_name = model if isinstance(model, str) else model.config._name_or_path
+@@ -388,6 +393,10 @@
+         self.dynamic_sampling = dynamic_sampling
+         self.dapo = dapo
+         self.gspo = gspo
++        self.sibling_grpo = sibling_grpo
++        self.sibling_alpha = sibling_alpha
++        if sibling_grpo and not 0.0 <= sibling_alpha <= 1.0:
++            raise ValueError("sibling_alpha must be in [0, 1]")
+         # self.logits_processor = logits_processor
+ 
+         # Check if the per_device_train/eval_batch_size * num processes can be divided by the number of generations
+@@ -598,6 +607,8 @@
+         # Instead, we set them to the columns expected by the `training_step` method, hence the override.
+         if self._signature_columns is None:
+             self._signature_columns = ["prompt"]
++            if self.reward_target_source == "row":
++                self._signature_columns.append("completion")
+ 
+     # def _get_train_sampler(self,  *args, **kwargs) -> Sampler:
+     #     # Returns a sampler that ensures each prompt is repeated across multiple processes. This guarantees that
+@@ -666,11 +677,15 @@
+         device = self.accelerator.device
+         prompts = [x["prompt"] for x in inputs]
+ 
+-        if self.add_gt or self.test_during_training or self.dynamic_sampling:
+-            histories = [self.prompt2history[x["prompt"]] for x in inputs]
+-            targets = [self.history2target[x] for x in histories]
+-            # print(f"targets: {targets}")
+-            num_categories = len(set(targets)) 
++        if self.reward_target_source is not None or self.add_gt or self.test_during_training or self.dynamic_sampling:
++            from minionerec_ext.reward_targets import reward_targets
++
++            targets = reward_targets(
++                inputs,
++                self.reward_target_source or "legacy",
++                self.prompt2history,
++                self.history2target,
++            )
+         # target_ids = self.processing_class(targets, return_tensors="pt", padding=True, padding_side="left")["input_ids"]
+         # target_ids = target_ids.to(device)
+         
+@@ -856,7 +871,7 @@
+                         )
+ 
+             if self.add_gt:
+-                repeat = len(prompts) // num_categories
++                repeat = self.num_generations if self.reward_target_source == "row" else len(prompts) // len(set(targets))
+                 new_prompt_completions = []
+                 flag = False
+                 # rep_ind = [random.randint(i, i+repeat-1) for i in range(0, len(prompts), repeat)]
+@@ -952,6 +967,8 @@
+                 # Repeat all input columns (but "prompt" and "completion") to match the number of generations
+                 keys = [key for key in inputs[0] if key not in ["prompt", "completion"]]
+                 reward_kwargs = {key: [example[key] for example in inputs] for key in keys}
++                if self.reward_target_source is not None:
++                    reward_kwargs["targets"] = targets
+                 output_reward_func = reward_func(prompts=prompts, completions=completions, **reward_kwargs)
+                 rewards_per_func[:, i] = torch.tensor(output_reward_func, dtype=torch.float32, device=device)
+ 
+@@ -971,6 +988,18 @@
+         std_grouped_rewards = std_grouped_rewards.repeat_interleave(self.num_generations, dim=0)
+         advantages = (rewards - mean_grouped_rewards) / (std_grouped_rewards + 1e-4)
+         # print(f"advantages: {advantages}")
++
++        if self.sibling_grpo:
++            from minionerec_ext import compute_sibling_advantages
++
++            # Match the process order used by gather(rewards_per_func) above.
++            gathered_completions = gather_object(completions_text)
++            sibling_adv, sibling_group_count = compute_sibling_advantages(
++                gathered_completions, rewards, self.num_generations
++            )
++            advantages = self.sibling_alpha * advantages + (1.0 - self.sibling_alpha) * sibling_adv
++            self._metrics["sibling_advantage_std"].append(sibling_adv.std().item())
++            self._metrics["sibling_group_count"].append(sibling_group_count)
+ 
+         # Slice to keep only the local part of the data
+         process_slice = slice(

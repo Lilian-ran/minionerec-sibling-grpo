@@ -22,9 +22,15 @@ The final advantage is:
 A = alpha * A_global + (1 - alpha) * A_sibling
 ```
 
-`alpha=0.5` had the best three-seed mean among the tested settings.
+Seed 42 covered global weights 0.25, 0.5, 0.75 and the vanilla control. The follow-up compared 0.5, 0.75 and vanilla at seeds 7 and 2026. Of the settings tested on all three seeds, 0.5 had the highest mean item-level HR@10 and NDCG@10. [Ablation results](../results/sibling_alpha_ablation.csv)
 
-## 3. Attribution boundary
+## 3. Where the reward target comes from
 
-The sibling-relative component was adapted from the public Sibling-GRPO/DASO implementation idea and integrated into MiniOneRec's three-level SID tree. This repository does not claim invention of the underlying algorithm or reproduction of every mechanism described by the full DASO paper.
+The historical MiniOneRec trainer built one history-to-target lookup across training tasks, then updated it with validation targets. A repeated history can have several legitimate next items. The last entry wins, even if it belongs to the validation split. On Industrial, 294 SID histories occur in both splits, and 256 of those keys have different final targets in the two splits. The historical budget and sibling comparisons share this issue. Using the same lookup on both sides of a comparison does not establish what the difference would be after correction.
+
+The new GRPO entry point takes the expected answer from the current dataset row for each generated candidate. The validation split is still used for validation. To investigate the old behavior, explicitly select the historical protocol described in the [run guide](REPRODUCE.md). The [lookup audit](../scripts/audit_reward_targets.py) reports aggregate counts using the original order of the full SID-history splits, before any training budget is drawn.
+
+## 4. Attribution boundary
+
+The sibling-relative advantage component follows the public DASO project. This repository contributes the MiniOneRec integration, collision-aware evaluation and paired experiments on three-level Semantic IDs. [DASO code](https://github.com/LucasXinYu/DASO) · [DASO paper](https://arxiv.org/abs/2608.20611)
 

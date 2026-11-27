@@ -11,4 +11,6 @@ The sibling-relative advantage idea is attributed to the public
 Sibling-GRPO/DASO implementation. This repository provides an integration and
 evaluation study for MiniOneRec's hierarchical Semantic IDs; it does not claim
 authorship of the original method.
+Project: https://github.com/LucasXinYu/DASO
+Paper: https://arxiv.org/abs/2608.20611
 

@@ -1,0 +1,16 @@
+{
+  "dataset": "Industrial_and_Scientific",
+  "split": "valid",
+  "samples": 4532,
+  "model": "SASRec",
+  "seed": 42,
+  "hidden_size": 64,
+  "batch_size": 512,
+  "learning_rate": 0.001,
+  "dropout": 0.2,
+  "loss": "cross_entropy",
+  "checkpoint_selection": "validation_ndcg_at_10",
+  "best_epoch": 24,
+  "item_hr_at_10": 0.1299646954986761,
+  "item_ndcg_at_10": 0.10669675761371825
+}
