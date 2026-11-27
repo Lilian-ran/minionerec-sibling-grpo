@@ -1,0 +1,6 @@
+seed,vanilla_hr_at_10,sibling_hr_at_10,vanilla_ndcg_at_10,sibling_ndcg_at_10,split,training_samples
+42,0.142542,0.143866,0.102344,0.102688,valid,2000
+7,0.142983,0.144086,0.101821,0.102221,valid,2000
+2026,0.142763,0.143866,0.101949,0.102169,valid,2000
+mean,0.142763,0.143939,0.102038,0.102359,valid,2000
+

@@ -1,0 +1,25 @@
+{
+  "dataset": "Amazon Industrial_and_Scientific",
+  "backbone": "Qwen2.5-1.5B",
+  "validation_samples": 4532,
+  "decoding": {
+    "constrained_beam_search": true,
+    "num_beams": 50
+  },
+  "budget_sweep": {
+    "seed": 42,
+    "sample_sizes": [5000, 10000, 20000],
+    "learning_rate": 3e-6,
+    "beta": 0.01,
+    "num_generations": 4
+  },
+  "sibling_grpo": {
+    "seeds": [42, 7, 2026],
+    "training_samples": 2000,
+    "learning_rate": 3e-6,
+    "beta": 0.04,
+    "num_generations": 4,
+    "alpha": 0.5
+  }
+}
+

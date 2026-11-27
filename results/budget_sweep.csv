@@ -1,0 +1,6 @@
+method,training_samples,item_hr_at_10,item_ndcg_at_10,split,seed
+SFT,0,0.140997,0.100487,valid,42
+GRPO,5000,0.140556,0.100880,valid,42
+GRPO,10000,0.146072,0.103635,valid,42
+GRPO,20000,0.144086,0.103528,valid,42
+

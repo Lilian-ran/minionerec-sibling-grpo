@@ -1,0 +1,14 @@
+This repository contains research extensions built on MiniOneRec:
+https://github.com/AkaliKong/MiniOneRec
+
+Upstream code was reviewed at commit:
+5f4f733cfda387f7f6f8f158db0d300eed9471c6
+
+MiniOneRec is distributed under the Apache License 2.0. Copyright and
+attribution for upstream components remain with their original authors.
+
+The sibling-relative advantage idea is attributed to the public
+Sibling-GRPO/DASO implementation. This repository provides an integration and
+evaluation study for MiniOneRec's hierarchical Semantic IDs; it does not claim
+authorship of the original method.
+
